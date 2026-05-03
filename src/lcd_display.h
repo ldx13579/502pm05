@@ -54,6 +54,10 @@ public:
     void showSyncFailed();
     void showError(const char* errorMsg);
     
+    // 锁定状态
+    void showLockedScreen(const char* reason);
+    void showUnlockingProgress(int progress);
+    
     // 编辑模式
     void showEditValue(const char* label, float value);
     void showEditDate(const char* label, const DateTime_t& date);

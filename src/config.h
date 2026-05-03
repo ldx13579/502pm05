@@ -26,6 +26,9 @@
 #define HX711_DOUT      A3
 #define HX711_SCK       A4
 
+// ========== 蜂鸣器 引脚定义 ==========
+#define BUZZER_PIN      13
+
 // ========== SD卡模块 引脚定义 (SPI) ==========
 #define SD_CS_PIN       2
 
@@ -42,6 +45,19 @@
 #define CONFIG_FILE_NAME        "config.ini"
 #define USAGE_FILE_NAME         "usage.dat"
 #define SYNC_INTERVAL_MS        60000
+
+// ========== 异常检测配置 ==========
+#define ANOMALY_MAX_OPERATIONS   3
+#define ANOMALY_TIME_WINDOW_MS   30000
+#define ANOMALY_WEIGHT_MULTIPLE  3.0f
+#define ANOMALY_MIN_WEIGHT_G     50.0f
+#define LOCK_RESET_DURATION_MS   5000
+
+// ========== 预警通知配置 ==========
+#define ALERT_API_PATH           "/api/consumables/alert"
+#define ALERT_TYPE_LOW_STOCK     1
+#define ALERT_TYPE_ANOMALY       2
+#define ALERT_TYPE_REORDER       3
 
 // ========== 日期时间结构 ==========
 typedef struct {
@@ -103,6 +119,15 @@ typedef struct {
     unsigned long lastUpdated;
 } UsageRecord_t;
 
+// ========== 异常操作记录 ==========
+typedef struct {
+    byte adminId[4];
+    byte supplyType;
+    float weightTaken;
+    unsigned long timestamp;
+    bool isAnomalous;
+} OperationRecord_t;
+
 // ========== 系统状态枚举 ==========
 typedef enum {
     STATE_IDLE = 0,
@@ -117,7 +142,8 @@ typedef enum {
     STATE_CONFIG_SUPPLY,
     STATE_CONFIG_CARD,
     STATE_CONFIG_THRESHOLD,
-    STATE_LOW_STOCK_ALERT
+    STATE_LOW_STOCK_ALERT,
+    STATE_LOCKED
 } SystemState_t;
 
 // ========== 配置菜单选项 ==========

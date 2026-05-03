@@ -415,3 +415,40 @@ void LCDDisplay::showEditDate(const char* label, const DateTime_t& date) {
              date.year, date.month, date.day);
     printCentered(buffer, 1);
 }
+
+void LCDDisplay::showLockedScreen(const char* reason) {
+    clear();
+    
+    printCentered("SYSTEM LOCKED", 0);
+    
+    char line2[17];
+    line2[0] = '\0';
+    
+    if (reason != NULL && strlen(reason) > 0) {
+        strncpy(line2, reason, 15);
+        line2[15] = '\0';
+    } else {
+        strcpy(line2, "Hold 5s to reset");
+    }
+    
+    printCentered(line2, 1);
+}
+
+void LCDDisplay::showUnlockingProgress(int progress) {
+    clear();
+    
+    printCentered("Unlocking...", 0);
+    
+    int barWidth = 14;
+    int filledWidth = (progress * barWidth) / 100;
+    
+    lcd->setCursor(0, 1);
+    lcd->print("[");
+    for (int i = 0; i < filledWidth; i++) {
+        lcd->print("=");
+    }
+    for (int i = filledWidth; i < barWidth; i++) {
+        lcd->print(" ");
+    }
+    lcd->print("]");
+}

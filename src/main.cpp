@@ -8,6 +8,8 @@
 #include "wifi_manager.h"
 #include "config_manager.h"
 #include "rtc_manager.h"
+#include "buzzer_manager.h"
+#include "anomaly_manager.h"
 
 RFIDManager* g_rfidManager = NULL;
 LCDDisplay* g_lcdDisplay = NULL;
@@ -17,6 +19,8 @@ SDLogger* g_sdLogger = NULL;
 WiFiManager* g_wifiManager = NULL;
 ConfigManager* g_configManager = NULL;
 RTCManager* g_rtcManager = NULL;
+BuzzerManager* g_buzzerManager = NULL;
+AnomalyManager* g_anomalyManager = NULL;
 
 SystemState_t g_systemState = STATE_IDLE;
 byte g_currentAdminUID[4] = {0};
@@ -43,6 +47,7 @@ const char* getAdminNameFromUID(const byte* uid);
 bool checkCardValidity(int cardIndex);
 void checkLowStockAlerts();
 void showLowStockAlertIfNeeded(byte supplyType);
+bool sendStockAlert(byte supplyType, int alertType);
 
 void handleStateIdle();
 void handleStateAuthenticating();
@@ -54,6 +59,7 @@ void handleStateSyncing();
 void handleStateError();
 void handleStateConfigMenu(int direction, bool buttonPressed);
 void handleStateLowStockAlert(int direction, bool buttonPressed);
+void handleStateLocked(int direction, bool buttonPressed);
 
 void setup() {
     Serial.begin(9600);
@@ -98,6 +104,12 @@ void initializeModules() {
     g_rtcManager = new RTCManager();
     g_rtcManager->begin();
     
+    g_buzzerManager = new BuzzerManager();
+    g_buzzerManager->begin();
+    
+    g_anomalyManager = new AnomalyManager();
+    g_anomalyManager->begin();
+    
     g_rotaryEncoder = new RotaryEncoder();
     g_rotaryEncoder->begin();
     
@@ -132,6 +144,9 @@ void initializeModules() {
     if (g_wifiManager->begin()) {
         g_wifiManager->setServerConfig(SERVER_HOST, SERVER_PORT, SERVER_PATH);
         g_configManager->setWiFiManager(g_wifiManager);
+        g_anomalyManager->setWiFiManager(g_wifiManager);
+        g_anomalyManager->setConfigManager(g_configManager);
+        g_anomalyManager->setBuzzerManager(g_buzzerManager);
         
         Serial.print(F("Attempting WiFi connection to: "));
         Serial.println(WIFI_SSID);
@@ -160,9 +175,15 @@ void initializeModules() {
 void stateMachineLoop() {
     int encDirection = g_rotaryEncoder->getDirection();
     bool buttonPressed = g_rotaryEncoder->isButtonPressed();
-    bool buttonLongPressed = g_rotaryEncoder->isButtonLongPressed(2000);
+    bool buttonLongPressed2s = g_rotaryEncoder->isButtonLongPressed(2000);
+    bool buttonLongPressed5s = g_rotaryEncoder->isButtonLongPressed(LOCK_RESET_DURATION_MS);
     
-    if (buttonLongPressed && g_systemState != STATE_IDLE) {
+    if (g_anomalyManager->isSystemLocked()) {
+        handleStateLocked(encDirection, buttonLongPressed5s);
+        return;
+    }
+    
+    if (buttonLongPressed2s && g_systemState != STATE_IDLE) {
         Serial.println(F("Long press detected - returning to IDLE"));
         resetOperation();
         return;
@@ -260,15 +281,165 @@ void showLowStockAlertIfNeeded(byte supplyType) {
             if (g_configManager->checkReorderNeeded(supplyType)) {
                 Serial.println(F("=== REORDER NEEDED ==="));
                 g_lcdDisplay->showReorderAlert(g_supplies[i].name, g_supplies[i].currentStock);
+                sendStockAlert(supplyType, ALERT_TYPE_REORDER);
                 delay(3000);
             }
             else if (g_configManager->checkLowStock(supplyType)) {
                 Serial.println(F("=== LOW STOCK ALERT ==="));
                 g_lcdDisplay->showLowStockAlert(g_supplies[i].name, g_supplies[i].currentStock);
+                sendStockAlert(supplyType, ALERT_TYPE_LOW_STOCK);
                 delay(2000);
             }
             break;
         }
+    }
+}
+
+bool sendStockAlert(byte supplyType, int alertType) {
+    if (g_wifiManager == NULL || !g_wifiManager->isConnected()) {
+        Serial.println(F("WiFi not connected, cannot send stock alert"));
+        return false;
+    }
+    
+    String supplyName = "Unknown";
+    float currentStock = 0.0f;
+    float threshold = 0.0f;
+    
+    for (int i = 0; i < g_supplyCount; i++) {
+        if (g_supplies[i].type == supplyType) {
+            supplyName = g_supplies[i].name;
+            currentStock = g_supplies[i].currentStock;
+            if (alertType == ALERT_TYPE_REORDER) {
+                threshold = g_supplies[i].reorderThreshold;
+            } else {
+                threshold = g_supplies[i].lowThreshold;
+            }
+            break;
+        }
+    }
+    
+    String jsonBody;
+    jsonBody = "{";
+    jsonBody += "\"alert_type\":";
+    jsonBody += String(alertType);
+    jsonBody += ",\"supply_type\":";
+    jsonBody += String(supplyType);
+    jsonBody += ",\"supply_name\":\"";
+    jsonBody += supplyName;
+    jsonBody += "\",\"current_stock\":";
+    jsonBody += String(currentStock);
+    jsonBody += ",\"threshold\":";
+    jsonBody += String(threshold);
+    jsonBody += ",\"timestamp\":\"";
+    
+    DateTime_t dt;
+    g_configManager->getCurrentDateTime(dt);
+    char timeStr[32];
+    snprintf(timeStr, sizeof(timeStr), "%04d-%02d-%02d %02d:%02d:%02d",
+             dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second);
+    jsonBody += timeStr;
+    jsonBody += "\"}";
+    
+    Serial.print(F("Sending stock alert: "));
+    Serial.println(jsonBody);
+    
+    bool result = g_wifiManager->httpPost(SERVER_HOST, SERVER_PORT, ALERT_API_PATH,
+                                           "application/json", jsonBody.c_str());
+    
+    if (result) {
+        Serial.println(F("Stock alert sent successfully"));
+    } else {
+        Serial.println(F("Failed to send stock alert"));
+    }
+    
+    return result;
+}
+
+void handleStateLocked(int direction, bool buttonLongPressed5s) {
+    static unsigned long lastDisplayUpdate = 0;
+    static unsigned long buttonHoldStartTime = 0;
+    static bool buttonWasPressed = false;
+    
+    unsigned long currentTime = millis();
+    
+    if (g_anomalyManager->isSystemLocked()) {
+        g_anomalyManager->update();
+    }
+    
+    if (currentTime - lastDisplayUpdate > 1000) {
+        lastDisplayUpdate = currentTime;
+        g_lcdDisplay->showLockedScreen(g_anomalyManager->getLockStatus().lockReasonText);
+    }
+    
+    bool buttonPressed = g_rotaryEncoder->isButtonPressed();
+    
+    if (buttonPressed && !buttonWasPressed) {
+        buttonHoldStartTime = currentTime;
+        buttonWasPressed = true;
+        Serial.println(F("Button pressed - hold 5s to unlock"));
+    }
+    
+    if (!buttonPressed && buttonWasPressed) {
+        buttonHoldStartTime = 0;
+        buttonWasPressed = false;
+    }
+    
+    if (buttonPressed && buttonWasPressed && buttonHoldStartTime > 0) {
+        unsigned long holdDuration = currentTime - buttonHoldStartTime;
+        int progress = (holdDuration * 100) / LOCK_RESET_DURATION_MS;
+        
+        if (progress >= 100) {
+            Serial.println(F("Unlock duration reached"));
+        } else {
+            g_lcdDisplay->showUnlockingProgress(progress);
+        }
+    }
+    
+    if (buttonLongPressed5s) {
+        Serial.println(F("Attempting to unlock system..."));
+        
+        bool canUnlock = false;
+        
+        if (g_currentAdminIndex >= 0) {
+            AdminCard_t& card = g_adminCards[g_currentAdminIndex];
+            if (card.isSuperAdmin) {
+                canUnlock = true;
+                Serial.println(F("Super Admin detected - allowing unlock"));
+            }
+        }
+        
+        if (!canUnlock) {
+            Serial.println(F("Checking for RFID card..."));
+            if (g_rfidManager->isCardPresent()) {
+                byte uid[4];
+                if (g_rfidManager->readCardUID(uid, sizeof(uid))) {
+                    int cardIndex = g_rfidManager->getCardIndexByUID(uid);
+                    if (cardIndex >= 0) {
+                        AdminCard_t& card = g_adminCards[cardIndex];
+                        if (card.isSuperAdmin && card.isActive) {
+                            canUnlock = true;
+                            Serial.println(F("Super Admin card detected - allowing unlock"));
+                        }
+                    }
+                }
+                g_rfidManager->haltCard();
+            }
+        }
+        
+        if (canUnlock) {
+            g_anomalyManager->tryUnlock();
+            g_anomalyManager->clearOperationHistory();
+            resetOperation();
+            Serial.println(F("System UNLOCKED successfully"));
+        } else {
+            Serial.println(F("UNLOCK DENIED: Super Admin required"));
+            g_buzzerManager->playSound(BUZZER_SOUND_ERROR);
+            g_lcdDisplay->showLockedScreen("Super Admin Only");
+            delay(2000);
+        }
+        
+        buttonWasPressed = false;
+        buttonHoldStartTime = 0;
     }
 }
 
@@ -466,6 +637,16 @@ void handleStateWeighAfter(bool buttonPressed) {
             byte supplyType = g_supplies[g_selectedSupplyIndex].type;
             g_configManager->updateUsage(supplyType, g_weightTaken);
             g_configManager->saveConfigToSD();
+            
+            AnomalyType_t anomalyType;
+            if (g_anomalyManager->checkForAnomaly(g_currentAdminUID, g_weightTaken, anomalyType)) {
+                Serial.println(F("ANOMALY DETECTED! Locking system..."));
+                g_anomalyManager->lockSystem(anomalyType);
+                g_lcdDisplay->showLockedScreen(g_anomalyManager->getLockStatus().lockReasonText);
+                return;
+            }
+            
+            g_anomalyManager->recordOperation(g_currentAdminUID, supplyType, g_weightTaken);
         }
         
         g_lcdDisplay->showWeightTaken(g_weightTaken);
