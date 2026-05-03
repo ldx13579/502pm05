@@ -67,15 +67,17 @@ void ConfigManager::loadDefaultCards() {
 }
 
 void ConfigManager::serializeSupply(const SupplyInfo_t& supply, String& output) {
-    char buffer[128];
-    snprintf(buffer, sizeof(buffer), "SUPPLY,%d,%s,%.2f,%.2f,%.2f,%.2f,%d",
+    char buffer[160];
+    snprintf(buffer, sizeof(buffer), "SUPPLY,%d,%s,%.2f,%.2f,%.2f,%.2f,%d,%.2f,%.2f",
              supply.type,
              supply.name,
              supply.unitWeight,
              supply.lowThreshold,
              supply.currentStock,
              supply.reorderThreshold,
-             supply.enabled ? 1 : 0);
+             supply.enabled ? 1 : 0,
+             supply.maxTakeWeight,
+             supply.anomalyThreshold);
     output = buffer;
 }
 
@@ -116,7 +118,27 @@ bool ConfigManager::deserializeSupply(const String& line, SupplyInfo_t& supply) 
     supply.reorderThreshold = line.substring(pos, nextPos).toFloat();
     pos = nextPos + 1;
     
-    supply.enabled = (line.substring(pos).toInt() == 1);
+    nextPos = line.indexOf(',', pos);
+    if (nextPos == -1) {
+        supply.enabled = (line.substring(pos).toInt() == 1);
+        supply.maxTakeWeight = 100.0f;
+        supply.anomalyThreshold = 3.0f;
+        return true;
+    }
+    supply.enabled = (line.substring(pos, nextPos).toInt() == 1);
+    pos = nextPos + 1;
+    
+    nextPos = line.indexOf(',', pos);
+    if (nextPos == -1) {
+        supply.maxTakeWeight = line.substring(pos).toFloat();
+        supply.anomalyThreshold = 3.0f;
+        return true;
+    }
+    supply.maxTakeWeight = line.substring(pos, nextPos).toFloat();
+    pos = nextPos + 1;
+    
+    supply.anomalyThreshold = line.substring(pos).toFloat();
+    if (supply.anomalyThreshold <= 0) supply.anomalyThreshold = 3.0f;
     
     return true;
 }
@@ -152,13 +174,14 @@ void ConfigManager::serializeCard(const AdminCard_t& card, String& output) {
     serializeDateTime(card.validUntil, validUntilStr);
     
     char buffer[256];
-    snprintf(buffer, sizeof(buffer), "CARD,%s,%s,%d,%s,%s,%d",
+    snprintf(buffer, sizeof(buffer), "CARD,%s,%s,%d,%s,%s,%d,%d",
              uidStr,
              card.name,
              card.isActive ? 1 : 0,
              validFromStr.c_str(),
              validUntilStr.c_str(),
-             card.isSuperAdmin ? 1 : 0);
+             card.isSuperAdmin ? 1 : 0,
+             card.hasUnlockPermission ? 1 : 0);
     output = buffer;
 }
 
@@ -198,7 +221,20 @@ bool ConfigManager::deserializeCard(const String& line, AdminCard_t& card) {
     deserializeDateTime(dateStr, card.validUntil);
     pos = nextPos + 1;
     
-    card.isSuperAdmin = (line.substring(pos).toInt() == 1);
+    nextPos = line.indexOf(',', pos);
+    if (nextPos == -1) {
+        card.isSuperAdmin = (line.substring(pos).toInt() == 1);
+        card.hasUnlockPermission = card.isSuperAdmin;
+        return true;
+    }
+    card.isSuperAdmin = (line.substring(pos, nextPos).toInt() == 1);
+    pos = nextPos + 1;
+    
+    card.hasUnlockPermission = (line.substring(pos).toInt() == 1);
+    
+    if (card.isSuperAdmin && !card.hasUnlockPermission) {
+        card.hasUnlockPermission = true;
+    }
     
     return true;
 }
@@ -685,4 +721,35 @@ int ConfigManager::getNextEnabledSupplyIndex(int currentIndex, int direction) {
     }
     
     return getFirstEnabledSupplyIndex();
+}
+
+float ConfigManager::getMaxTakeWeight(byte supplyType) {
+    for (int i = 0; i < g_supplyCount; i++) {
+        if (g_supplies[i].type == supplyType) {
+            return g_supplies[i].maxTakeWeight;
+        }
+    }
+    return 100.0f;
+}
+
+float ConfigManager::getAnomalyThreshold(byte supplyType) {
+    for (int i = 0; i < g_supplyCount; i++) {
+        if (g_supplies[i].type == supplyType) {
+            return g_supplies[i].anomalyThreshold;
+        }
+    }
+    return 3.0f;
+}
+
+bool ConfigManager::canUnlockSystem(const AdminCard_t& card) {
+    if (!card.isActive) return false;
+    if (card.isSuperAdmin) return true;
+    if (card.hasUnlockPermission) return true;
+    return false;
+}
+
+bool ConfigManager::canUnlockSystemByUID(const byte* uid) {
+    int index = findCardByUID(uid);
+    if (index < 0) return false;
+    return canUnlockSystem(g_adminCards[index]);
 }

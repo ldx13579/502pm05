@@ -46,6 +46,7 @@ void resetOperation();
 const char* getAdminNameFromUID(const byte* uid);
 bool checkCardValidity(int cardIndex);
 void checkLowStockAlerts();
+void checkAllStocksOnStartup();
 void showLowStockAlertIfNeeded(byte supplyType);
 bool sendStockAlert(byte supplyType, int alertType);
 
@@ -72,6 +73,8 @@ void setup() {
     Serial.println();
     
     initializeModules();
+    
+    checkAllStocksOnStartup();
     
     g_systemState = STATE_IDLE;
     g_stateEnterTime = millis();
@@ -355,6 +358,69 @@ bool sendStockAlert(byte supplyType, int alertType) {
     return result;
 }
 
+void checkAllStocksOnStartup() {
+    Serial.println(F("\n--- Checking Stock Levels ---"));
+    
+    int alertsTriggered = 0;
+    
+    for (int i = 0; i < g_supplyCount; i++) {
+        if (!g_supplies[i].enabled) {
+            continue;
+        }
+        
+        byte supplyType = g_supplies[i].type;
+        const char* supplyName = g_supplies[i].name;
+        float currentStock = g_supplies[i].currentStock;
+        float reorderThreshold = g_supplies[i].reorderThreshold;
+        float lowThreshold = g_supplies[i].lowThreshold;
+        
+        Serial.print(F("Checking "));
+        Serial.print(supplyName);
+        Serial.print(F(": "));
+        Serial.print(currentStock);
+        Serial.print(F("g (reorder="));
+        Serial.print(reorderThreshold);
+        Serial.print(F(", low="));
+        Serial.print(lowThreshold);
+        Serial.println(F(")"));
+        
+        if (currentStock <= reorderThreshold) {
+            Serial.print(F("==> REORDER NEEDED for "));
+            Serial.println(supplyName);
+            
+            sendStockAlert(supplyType, ALERT_TYPE_REORDER);
+            alertsTriggered++;
+            
+            if (alertsTriggered <= 3) {
+                g_lcdDisplay->showReorderAlert(supplyName, currentStock);
+                delay(2000);
+            }
+        }
+        else if (currentStock <= lowThreshold) {
+            Serial.print(F("==> LOW STOCK for "));
+            Serial.println(supplyName);
+            
+            sendStockAlert(supplyType, ALERT_TYPE_LOW_STOCK);
+            alertsTriggered++;
+            
+            if (alertsTriggered <= 3) {
+                g_lcdDisplay->showLowStockAlert(supplyName, currentStock);
+                delay(2000);
+            }
+        }
+    }
+    
+    if (alertsTriggered == 0) {
+        Serial.println(F("All stock levels are normal"));
+        g_lcdDisplay->printTwoLines("Stock Check", "All Normal");
+        delay(1500);
+    } else {
+        Serial.print(F("Stock check complete. "));
+        Serial.print(alertsTriggered);
+        Serial.println(F(" alerts triggered."));
+    }
+}
+
 void handleStateLocked(int direction, bool buttonLongPressed5s) {
     static unsigned long lastDisplayUpdate = 0;
     static unsigned long buttonHoldStartTime = 0;
@@ -401,10 +467,9 @@ void handleStateLocked(int direction, bool buttonLongPressed5s) {
         bool canUnlock = false;
         
         if (g_currentAdminIndex >= 0) {
-            AdminCard_t& card = g_adminCards[g_currentAdminIndex];
-            if (card.isSuperAdmin) {
+            if (g_configManager->canUnlockSystem(g_adminCards[g_currentAdminIndex])) {
                 canUnlock = true;
-                Serial.println(F("Super Admin detected - allowing unlock"));
+                Serial.println(F("Current admin has unlock permission - allowing unlock"));
             }
         }
         
@@ -413,13 +478,9 @@ void handleStateLocked(int direction, bool buttonLongPressed5s) {
             if (g_rfidManager->isCardPresent()) {
                 byte uid[4];
                 if (g_rfidManager->readCardUID(uid, sizeof(uid))) {
-                    int cardIndex = g_rfidManager->getCardIndexByUID(uid);
-                    if (cardIndex >= 0) {
-                        AdminCard_t& card = g_adminCards[cardIndex];
-                        if (card.isSuperAdmin && card.isActive) {
-                            canUnlock = true;
-                            Serial.println(F("Super Admin card detected - allowing unlock"));
-                        }
+                    if (g_configManager->canUnlockSystemByUID(uid)) {
+                        canUnlock = true;
+                        Serial.println(F("Unlock permission card detected - allowing unlock"));
                     }
                 }
                 g_rfidManager->haltCard();
@@ -432,9 +493,9 @@ void handleStateLocked(int direction, bool buttonLongPressed5s) {
             resetOperation();
             Serial.println(F("System UNLOCKED successfully"));
         } else {
-            Serial.println(F("UNLOCK DENIED: Super Admin required"));
+            Serial.println(F("UNLOCK DENIED: Unlock permission required"));
             g_buzzerManager->playSound(BUZZER_SOUND_ERROR);
-            g_lcdDisplay->showLockedScreen("Super Admin Only");
+            g_lcdDisplay->showLockedScreen("Admin Card Needed");
             delay(2000);
         }
         

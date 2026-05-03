@@ -45,10 +45,14 @@ public:
     bool checkLowStock(byte supplyType);
     bool checkReorderNeeded(byte supplyType);
     float getCurrentStock(byte supplyType);
+    float getMaxTakeWeight(byte supplyType);
+    float getAnomalyThreshold(byte supplyType);
     
     bool isCardValid(const AdminCard_t& card);
     bool isCardExpired(const AdminCard_t& card);
     bool isCardActivated(const AdminCard_t& card);
+    bool canUnlockSystem(const AdminCard_t& card);
+    bool canUnlockSystemByUID(const byte* uid);
     
     void getCurrentDateTime(DateTime_t& dt);
     void setDateTime(const DateTime_t& dt);

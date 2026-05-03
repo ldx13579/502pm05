@@ -88,6 +88,8 @@ typedef struct {
     float currentStock;
     float reorderThreshold;
     bool enabled;
+    float maxTakeWeight;
+    float anomalyThreshold;
 } SupplyInfo_t;
 
 // ========== 日志记录结构 ==========
@@ -109,6 +111,7 @@ typedef struct {
     DateTime_t validFrom;
     DateTime_t validUntil;
     bool isSuperAdmin;
+    bool hasUnlockPermission;
 } AdminCard_t;
 
 // ========== 库存使用记录 ==========

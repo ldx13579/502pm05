@@ -128,24 +128,45 @@ float AnomalyManager::getAverageWeightForSupply(byte supplyType) {
 }
 
 bool AnomalyManager::checkExcessiveWeight(float weightTaken) {
+    byte supplyType = operationHistory[operationCount - 1].supplyType;
+    
+    float maxTakeWeight = 500.0f;
+    float anomalyThreshold = 3.0f;
+    
+    if (configManager != NULL) {
+        maxTakeWeight = configManager->getMaxTakeWeight(supplyType);
+        anomalyThreshold = configManager->getAnomalyThreshold(supplyType);
+    }
+    
+    if (maxTakeWeight > 0 && weightTaken > maxTakeWeight) {
+        Serial.print(F("Exceeds max take weight: "));
+        Serial.print(weightTaken);
+        Serial.print(F("g > "));
+        Serial.print(maxTakeWeight);
+        Serial.println(F("g"));
+        return true;
+    }
+    
     if (weightTaken < ANOMALY_MIN_WEIGHT_G) {
         return false;
     }
     
-    float avgWeight = getAverageWeightForSupply(operationHistory[operationCount - 1].supplyType);
+    float avgWeight = getAverageWeightForSupply(supplyType);
     
     if (avgWeight == 0) {
         avgWeight = 100.0f;
     }
     
-    float threshold = avgWeight * ANOMALY_WEIGHT_MULTIPLE;
+    float threshold = avgWeight * anomalyThreshold;
     
     Serial.print(F("Weight check: taken="));
     Serial.print(weightTaken);
     Serial.print(F(", avg="));
     Serial.print(avgWeight);
     Serial.print(F(", threshold="));
-    Serial.println(threshold);
+    Serial.print(threshold);
+    Serial.print(F(", maxTake="));
+    Serial.println(maxTakeWeight);
     
     return weightTaken > threshold;
 }
