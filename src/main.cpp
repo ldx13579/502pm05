@@ -6,18 +6,19 @@
 #include "scale_manager.h"
 #include "sd_logger.h"
 #include "wifi_manager.h"
+#include "config_manager.h"
 
-// ========== 全局对象 ==========
 RFIDManager* g_rfidManager = NULL;
 LCDDisplay* g_lcdDisplay = NULL;
 RotaryEncoder* g_rotaryEncoder = NULL;
 ScaleManager* g_scaleManager = NULL;
 SDLogger* g_sdLogger = NULL;
 WiFiManager* g_wifiManager = NULL;
+ConfigManager* g_configManager = NULL;
 
-// ========== 系统状态变量 ==========
 SystemState_t g_systemState = STATE_IDLE;
 byte g_currentAdminUID[4] = {0};
+int g_currentAdminIndex = -1;
 int g_selectedSupplyIndex = 0;
 float g_weightBefore = 0.0f;
 float g_weightAfter = 0.0f;
@@ -25,12 +26,21 @@ float g_weightTaken = 0.0f;
 unsigned long g_lastSyncTime = 0;
 unsigned long g_stateEnterTime = 0;
 
-// ========== 函数声明 ==========
+int g_configMenuIndex = 0;
+int g_configSubMenuIndex = 0;
+int g_editValueIndex = 0;
+bool g_isSuperAdmin = false;
+SupplyInfo_t g_editingSupply;
+AdminCard_t g_editingCard;
+
 void initializeModules();
 void stateMachineLoop();
 bool checkAndSyncWiFi();
 void resetOperation();
 const char* getAdminNameFromUID(const byte* uid);
+bool checkCardValidity(int cardIndex);
+void checkLowStockAlerts();
+void showLowStockAlertIfNeeded(byte supplyType);
 
 void handleStateIdle();
 void handleStateAuthenticating();
@@ -40,6 +50,8 @@ void handleStateWeighAfter(bool buttonPressed);
 void handleStateLogging();
 void handleStateSyncing();
 void handleStateError();
+void handleStateConfigMenu(int direction, bool buttonPressed);
+void handleStateLowStockAlert(int direction, bool buttonPressed);
 
 void setup() {
     Serial.begin(9600);
@@ -47,7 +59,7 @@ void setup() {
     
     Serial.println(F("========================================"));
     Serial.println(F("  Lab Consumables Management Terminal"));
-    Serial.println(F("  Version 1.0"));
+    Serial.println(F("  Version 2.0 (Enhanced)"));
     Serial.println(F("========================================"));
     Serial.println();
     
@@ -90,11 +102,25 @@ void initializeModules() {
     g_rfidManager = new RFIDManager();
     g_rfidManager->begin();
     
+    g_configManager = new ConfigManager();
+    g_configManager->begin();
+    
     g_sdLogger = new SDLogger();
-    if (!g_sdLogger->begin()) {
+    bool sdReady = g_sdLogger->begin();
+    
+    if (sdReady) {
+        Serial.println(F("Loading config from SD card..."));
+        if (g_configManager->loadConfigFromSD()) {
+            Serial.println(F("Config loaded from SD"));
+        } else {
+            Serial.println(F("Using default config"));
+        }
+        g_configManager->loadUsageFromSD();
+    } else {
         g_lcdDisplay->showError("SD Card Error");
         Serial.println(F("WARNING: SD card initialization failed!"));
         Serial.println(F("Logging will be disabled."));
+        delay(2000);
     }
     
     g_wifiManager = new WiFiManager();
@@ -156,9 +182,78 @@ void stateMachineLoop() {
             handleStateSyncing();
             break;
             
+        case STATE_CONFIG_MENU:
+            handleStateConfigMenu(encDirection, buttonPressed);
+            break;
+            
+        case STATE_LOW_STOCK_ALERT:
+            handleStateLowStockAlert(encDirection, buttonPressed);
+            break;
+            
         case STATE_ERROR:
             handleStateError();
             break;
+            
+        default:
+            handleStateError();
+            break;
+    }
+}
+
+bool checkCardValidity(int cardIndex) {
+    if (cardIndex < 0 || cardIndex >= g_adminCardCount) {
+        return false;
+    }
+    
+    AdminCard_t& card = g_adminCards[cardIndex];
+    
+    if (!card.isActive) {
+        Serial.println(F("Card is deactivated"));
+        g_lcdDisplay->showCardDeactivated();
+        return false;
+    }
+    
+    if (g_configManager->isCardExpired(card)) {
+        Serial.println(F("Card has expired"));
+        g_lcdDisplay->showCardExpired();
+        return false;
+    }
+    
+    if (!g_configManager->isCardValid(card)) {
+        Serial.println(F("Card is not within valid date range"));
+        return false;
+    }
+    
+    return true;
+}
+
+void checkLowStockAlerts() {
+    for (int i = 0; i < g_supplyCount; i++) {
+        if (g_supplies[i].enabled && g_configManager->checkLowStock(g_supplies[i].type)) {
+            Serial.print(F("LOW STOCK ALERT: "));
+            Serial.print(g_supplies[i].name);
+            Serial.print(F(" - "));
+            Serial.print(g_supplies[i].currentStock);
+            Serial.println(F("g remaining"));
+        }
+    }
+}
+
+void showLowStockAlertIfNeeded(byte supplyType) {
+    for (int i = 0; i < g_supplyCount; i++) {
+        if (g_supplies[i].type == supplyType && g_supplies[i].enabled) {
+            if (g_configManager->checkReorderNeeded(supplyType)) {
+                Serial.println(F("=== REORDER NEEDED ==="));
+                g_lcdDisplay->showReorderAlert(g_supplies[i].name, g_supplies[i].currentStock);
+                delay(3000);
+            }
+            else if (g_configManager->checkLowStock(supplyType)) {
+                Serial.println(F("=== LOW STOCK ALERT ==="));
+                g_lcdDisplay->showLowStockAlert(g_supplies[i].name, g_supplies[i].currentStock);
+                delay(2000);
+            }
+            break;
+        }
     }
 }
 
@@ -185,8 +280,19 @@ void handleStateIdle() {
 }
 
 void handleStateAuthenticating() {
-    if (g_rfidManager->authenticateCard(g_currentAdminUID)) {
-        const char* adminName = g_rfidManager->getAdminName(g_currentAdminUID);
+    int cardIndex = g_rfidManager->getCardIndexByUID(g_currentAdminUID);
+    
+    if (cardIndex >= 0) {
+        if (!checkCardValidity(cardIndex)) {
+            delay(3000);
+            resetOperation();
+            return;
+        }
+        
+        g_currentAdminIndex = cardIndex;
+        g_isSuperAdmin = g_adminCards[cardIndex].isSuperAdmin;
+        
+        const char* adminName = g_adminCards[cardIndex].name;
         Serial.print(F("Authentication successful. Welcome, "));
         Serial.println(adminName);
         
@@ -194,11 +300,17 @@ void handleStateAuthenticating() {
         delay(2000);
         
         g_selectedSupplyIndex = 0;
+        g_configMenuIndex = 0;
+        
+        if (g_isSuperAdmin) {
+            Serial.println(F("Super Admin detected - Config menu available"));
+        }
+        
         g_systemState = STATE_MENU_SELECT;
         g_stateEnterTime = millis();
         g_lcdDisplay->showSupplyMenu(g_selectedSupplyIndex);
     } else {
-        Serial.println(F("Authentication failed"));
+        Serial.println(F("Authentication failed - Unknown card"));
         g_lcdDisplay->showAuthFailed();
         delay(2000);
         resetOperation();
@@ -207,6 +319,21 @@ void handleStateAuthenticating() {
 
 void handleStateMenuSelect(int direction, bool buttonPressed) {
     static bool menuNeedsUpdate = true;
+    static unsigned long lastLongPressCheck = 0;
+    
+    unsigned long currentTime = millis();
+    bool configModeAvailable = g_isSuperAdmin;
+    
+    if (g_rotaryEncoder->isButtonLongPressed(1000) && configModeAvailable) {
+        if (currentTime - lastLongPressCheck > 2000) {
+            lastLongPressCheck = currentTime;
+            Serial.println(F("Entering Configuration Menu (Super Admin)"));
+            g_configMenuIndex = 0;
+            g_systemState = STATE_CONFIG_MENU;
+            g_lcdDisplay->showConfigMenu(g_configMenuIndex);
+            return;
+        }
+    }
     
     if (direction != 0) {
         g_selectedSupplyIndex += direction;
@@ -215,6 +342,15 @@ void handleStateMenuSelect(int direction, bool buttonPressed) {
             g_selectedSupplyIndex = g_supplyCount - 1;
         } else if (g_selectedSupplyIndex >= g_supplyCount) {
             g_selectedSupplyIndex = 0;
+        }
+        
+        while (g_selectedSupplyIndex >= 0 && g_selectedSupplyIndex < g_supplyCount) {
+            if (g_supplies[g_selectedSupplyIndex].enabled) {
+                break;
+            }
+            g_selectedSupplyIndex += direction;
+            if (g_selectedSupplyIndex < 0) g_selectedSupplyIndex = g_supplyCount - 1;
+            if (g_selectedSupplyIndex >= g_supplyCount) g_selectedSupplyIndex = 0;
         }
         
         menuNeedsUpdate = true;
@@ -258,7 +394,7 @@ void handleStateWeighBefore(bool buttonPressed) {
         Serial.print(g_weightBefore);
         Serial.println(F(" g"));
         
-        g_lcdDisplay->printTwoLines("Place items on", "scale, press OK");
+        g_lcdDisplay->printTwoLines("Take items, then", "press OK");
         delay(2000);
         
         g_systemState = STATE_WEIGH_AFTER;
@@ -291,8 +427,18 @@ void handleStateWeighAfter(bool buttonPressed) {
         Serial.print(g_weightTaken);
         Serial.println(F(" g"));
         
+        if (g_weightTaken > 0) {
+            byte supplyType = g_supplies[g_selectedSupplyIndex].type;
+            g_configManager->updateUsage(supplyType, g_weightTaken);
+            g_configManager->saveConfigToSD();
+        }
+        
         g_lcdDisplay->showWeightTaken(g_weightTaken);
         delay(2000);
+        
+        if (g_weightTaken > 0) {
+            showLowStockAlertIfNeeded(g_supplies[g_selectedSupplyIndex].type);
+        }
         
         g_systemState = STATE_LOGGING;
         g_stateEnterTime = millis();
@@ -357,6 +503,55 @@ void handleStateSyncing() {
     resetOperation();
 }
 
+void handleStateConfigMenu(int direction, bool buttonPressed) {
+    static bool menuNeedsUpdate = true;
+    const int MENU_COUNT = 4;
+    
+    if (direction != 0) {
+        g_configMenuIndex += direction;
+        if (g_configMenuIndex < 0) g_configMenuIndex = MENU_COUNT - 1;
+        if (g_configMenuIndex >= MENU_COUNT) g_configMenuIndex = 0;
+        menuNeedsUpdate = true;
+    }
+    
+    if (menuNeedsUpdate) {
+        g_lcdDisplay->showConfigMenu(g_configMenuIndex);
+        menuNeedsUpdate = false;
+    }
+    
+    if (buttonPressed) {
+        switch (g_configMenuIndex) {
+            case 0:
+                Serial.println(F("Config: Supplies"));
+                g_configSubMenuIndex = 0;
+                break;
+                
+            case 1:
+                Serial.println(F("Config: Cards"));
+                g_configSubMenuIndex = 0;
+                break;
+                
+            case 2:
+                Serial.println(F("Config: Thresholds"));
+                g_configSubMenuIndex = 0;
+                break;
+                
+            case 3:
+                Serial.println(F("Exiting Config Menu"));
+                g_configManager->saveConfigToSD();
+                g_systemState = STATE_MENU_SELECT;
+                g_lcdDisplay->showSupplyMenu(g_selectedSupplyIndex);
+                break;
+        }
+    }
+}
+
+void handleStateLowStockAlert(int direction, bool buttonPressed) {
+    if (buttonPressed) {
+        resetOperation();
+    }
+}
+
 void handleStateError() {
     static unsigned long errorStartTime = 0;
     if (errorStartTime == 0) {
@@ -388,15 +583,21 @@ bool checkAndSyncWiFi() {
         return true;
     }
     
+    checkLowStockAlerts();
+    
     return false;
 }
 
 void resetOperation() {
     memset(g_currentAdminUID, 0, sizeof(g_currentAdminUID));
+    g_currentAdminIndex = -1;
     g_selectedSupplyIndex = 0;
     g_weightBefore = 0.0f;
     g_weightAfter = 0.0f;
     g_weightTaken = 0.0f;
+    g_configMenuIndex = 0;
+    g_configSubMenuIndex = 0;
+    g_isSuperAdmin = false;
     
     g_rotaryEncoder->reset();
     

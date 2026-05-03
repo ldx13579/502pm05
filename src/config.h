@@ -30,20 +30,30 @@
 #define SD_CS_PIN       2
 
 // ========== WiFi 模块 (ESP8266 通过SoftwareSerial) ==========
-// 注意: Arduino Nano 只有一个硬件串口，使用软串口连接ESP8266
-#define WIFI_RX         11  // 连接 ESP8266 TX
-#define WIFI_TX         12  // 连接 ESP8266 RX
+#define WIFI_RX         11
+#define WIFI_TX         12
 #define WIFI_BAUD       9600
 
 // ========== 系统配置 ==========
-#define MAX_ADMIN_COUNT     5
-#define MAX_SUPPLIES_COUNT  10
-#define LOG_FILE_NAME       "consumables.log"
-#define SYNC_INTERVAL_MS    60000  // 1分钟检查一次WiFi同步
+#define MAX_ADMIN_COUNT         10
+#define MAX_SUPPLIES_COUNT      15
+#define MAX_NAME_LENGTH         20
+#define LOG_FILE_NAME           "consumables.log"
+#define CONFIG_FILE_NAME        "config.ini"
+#define USAGE_FILE_NAME         "usage.dat"
+#define SYNC_INTERVAL_MS        60000
+
+// ========== 日期时间结构 ==========
+typedef struct {
+    int year;
+    int month;
+    int day;
+    int hour;
+    int minute;
+    int second;
+} DateTime_t;
 
 // ========== 称重校准 ==========
-// 校准值：需要实际称重校准，这里是示例值
-// 方法：放置已知重量物品，调整此值使读数匹配
 #define HX711_CALIBRATION_FACTOR  451.0f
 
 // ========== WiFi 和服务器配置 ==========
@@ -53,63 +63,83 @@
 #define SERVER_PORT     80
 #define SERVER_PATH     "/api/consumables/log"
 
-// ========== 耗材类型定义 ==========
-typedef enum {
-    SUPPLY_CENTRIFUGE_TUBE = 0,
-    SUPPLY_REAGENT_BOTTLE,
-    SUPPLY_GLOVES,
-    SUPPLY_PIPETTE_TIPS,
-    SUPPLY_PETRI_DISH,
-    SUPPLY_FILTER_PAPER,
-    SUPPLY_ALCOHOL_WIPES,
-    SUPPLY_SYRINGE,
-    SUPPLY_NEEDLE,
-    SUPPLY_OTHER
-} SupplyType_t;
-
 // ========== 耗材信息结构 ==========
 typedef struct {
-    SupplyType_t type;
-    const char* name;
-    float unitWeight;   // 单个物品重量(g)，用于计数
-    float lowThreshold; // 低库存阈值(g)
+    byte type;
+    char name[MAX_NAME_LENGTH];
+    float unitWeight;
+    float lowThreshold;
+    float currentStock;
+    float reorderThreshold;
+    bool enabled;
 } SupplyInfo_t;
 
 // ========== 日志记录结构 ==========
 typedef struct {
-    char timestamp[20];     // YYYY-MM-DD HH:MM:SS
-    byte adminId[4];        // RFID卡ID
-    SupplyType_t supplyType;
+    char timestamp[20];
+    byte adminId[4];
+    byte supplyType;
     float weightBefore;
     float weightAfter;
     float weightTaken;
     bool isSynced;
 } LogRecord_t;
 
-// ========== 管理员RFID卡ID结构 ==========
+// ========== 管理员RFID卡结构（带有效期） ==========
 typedef struct {
     byte uid[4];
-    const char* name;
+    char name[MAX_NAME_LENGTH];
+    bool isActive;
+    DateTime_t validFrom;
+    DateTime_t validUntil;
+    bool isSuperAdmin;
 } AdminCard_t;
+
+// ========== 库存使用记录 ==========
+typedef struct {
+    byte supplyType;
+    float totalTaken;
+    float lastCheckWeight;
+    unsigned long lastUpdated;
+} UsageRecord_t;
 
 // ========== 系统状态枚举 ==========
 typedef enum {
-    STATE_IDLE = 0,           // 待机，等待刷卡
-    STATE_AUTHENTICATING,     // 正在验证RFID
-    STATE_MENU_SELECT,        // 菜单选择耗材
-    STATE_WEIGH_BEFORE,       // 测量取用前重量
-    STATE_WEIGH_AFTER,        // 测量取用后重量
-    STATE_LOGGING,            // 记录日志
-    STATE_SYNCING,            // 同步数据到服务器
-    STATE_ERROR               // 错误状态
+    STATE_IDLE = 0,
+    STATE_AUTHENTICATING,
+    STATE_MENU_SELECT,
+    STATE_WEIGH_BEFORE,
+    STATE_WEIGH_AFTER,
+    STATE_LOGGING,
+    STATE_SYNCING,
+    STATE_ERROR,
+    STATE_CONFIG_MENU,
+    STATE_CONFIG_SUPPLY,
+    STATE_CONFIG_CARD,
+    STATE_CONFIG_THRESHOLD,
+    STATE_LOW_STOCK_ALERT
 } SystemState_t;
 
-// ========== 全局耗材列表 (在config.cpp中定义) ==========
-extern const SupplyInfo_t g_supplies[];
-extern const int g_supplyCount;
+// ========== 配置菜单选项 ==========
+typedef enum {
+    CONFIG_MENU_SUPPLIES = 0,
+    CONFIG_MENU_CARDS,
+    CONFIG_MENU_THRESHOLDS,
+    CONFIG_MENU_EXIT
+} ConfigMenuOption_t;
 
-// ========== 全局管理员卡列表 (在config.cpp中定义) ==========
-extern const AdminCard_t g_adminCards[];
-extern const int g_adminCardCount;
+// ========== 动态数据（运行时） ==========
+extern SupplyInfo_t g_supplies[];
+extern int g_supplyCount;
+extern AdminCard_t g_adminCards[];
+extern int g_adminCardCount;
+extern UsageRecord_t g_usageRecords[];
+
+// ========== 配置文件操作 ==========
+#define DEFAULT_SUPPLY_COUNT  10
+#define DEFAULT_CARD_COUNT    3
+
+extern const SupplyInfo_t g_defaultSupplies[];
+extern const AdminCard_t g_defaultCards[];
 
 #endif // CONFIG_H

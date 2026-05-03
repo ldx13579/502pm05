@@ -183,3 +183,235 @@ void LCDDisplay::showSyncFailed() {
 void LCDDisplay::showError(const char* errorMsg) {
     printTwoLines("ERROR:", errorMsg);
 }
+
+void LCDDisplay::showCardExpired() {
+    clear();
+    lcd->write(CHAR_CROSS);
+    printRow(" Card Expired", 0);
+    printRow("Contact Admin", 1);
+}
+
+void LCDDisplay::showCardDeactivated() {
+    clear();
+    lcd->write(CHAR_CROSS);
+    printRow(" Card Disabled", 0);
+    printRow("Access Denied", 1);
+}
+
+void LCDDisplay::showConfigMenu(int selectedIndex) {
+    clear();
+    
+    const char* menuItems[] = {
+        "Supplies",
+        "Cards",
+        "Thresholds",
+        "Exit Config"
+    };
+    
+    int menuCount = 4;
+    
+    if (selectedIndex < 0) selectedIndex = 0;
+    if (selectedIndex >= menuCount) selectedIndex = menuCount - 1;
+    
+    if (selectedIndex > 0) {
+        lcd->setCursor(0, 0);
+        lcd->write(CHAR_ARROW_UP);
+    }
+    
+    lcd->setCursor(1, 0);
+    if (selectedIndex > 0) {
+        lcd->print(menuItems[selectedIndex - 1]);
+    }
+    
+    lcd->setCursor(0, 1);
+    lcd->print("> ");
+    lcd->print(menuItems[selectedIndex]);
+    
+    if (selectedIndex < menuCount - 1) {
+        lcd->setCursor(15, 1);
+        lcd->write(CHAR_ARROW_DOWN);
+    }
+}
+
+void LCDDisplay::showSupplyConfig(const SupplyInfo_t& supply, int configItem) {
+    clear();
+    
+    const char* configItems[] = {
+        "Name",
+        "Unit Weight",
+        "Low Thresh",
+        "Reorder Thresh",
+        "Current Stock",
+        "Enabled"
+    };
+    
+    int itemCount = 6;
+    if (configItem < 0) configItem = 0;
+    if (configItem >= itemCount) configItem = itemCount - 1;
+    
+    char buffer[16];
+    
+    printRow("Config:", 0);
+    lcd->setCursor(8, 0);
+    lcd->print(configItems[configItem]);
+    
+    lcd->setCursor(0, 1);
+    lcd->print("> ");
+    
+    switch (configItem) {
+        case 0:
+            lcd->print(supply.name);
+            break;
+        case 1:
+            dtostrf(supply.unitWeight, 6, 2, buffer);
+            lcd->print(buffer);
+            lcd->print("g");
+            break;
+        case 2:
+            dtostrf(supply.lowThreshold, 6, 2, buffer);
+            lcd->print(buffer);
+            lcd->print("g");
+            break;
+        case 3:
+            dtostrf(supply.reorderThreshold, 6, 2, buffer);
+            lcd->print(buffer);
+            lcd->print("g");
+            break;
+        case 4:
+            dtostrf(supply.currentStock, 6, 2, buffer);
+            lcd->print(buffer);
+            lcd->print("g");
+            break;
+        case 5:
+            lcd->print(supply.enabled ? "YES" : "NO");
+            break;
+    }
+}
+
+void LCDDisplay::showCardConfig(const AdminCard_t& card, int configItem) {
+    clear();
+    
+    const char* configItems[] = {
+        "Name",
+        "Active",
+        "Valid From",
+        "Valid Until",
+        "Super Admin"
+    };
+    
+    int itemCount = 5;
+    if (configItem < 0) configItem = 0;
+    if (configItem >= itemCount) configItem = itemCount - 1;
+    
+    char buffer[16];
+    
+    printRow("Card Config:", 0);
+    lcd->setCursor(12, 0);
+    lcd->print(configItems[configItem]);
+    
+    lcd->setCursor(0, 1);
+    lcd->print("> ");
+    
+    switch (configItem) {
+        case 0:
+            lcd->print(card.name);
+            break;
+        case 1:
+            lcd->print(card.isActive ? "Active" : "Inactive");
+            break;
+        case 2:
+            snprintf(buffer, sizeof(buffer), "%02d/%02d/%04d",
+                     card.validFrom.month, card.validFrom.day, card.validFrom.year);
+            lcd->print(buffer);
+            break;
+        case 3:
+            snprintf(buffer, sizeof(buffer), "%02d/%02d/%04d",
+                     card.validUntil.month, card.validUntil.day, card.validUntil.year);
+            lcd->print(buffer);
+            break;
+        case 4:
+            lcd->print(card.isSuperAdmin ? "YES" : "NO");
+            break;
+    }
+}
+
+void LCDDisplay::showThresholdConfig(const char* itemName, float currentValue) {
+    char buffer[16];
+    
+    clear();
+    printRow(itemName, 0);
+    
+    lcd->setCursor(0, 1);
+    lcd->print("> ");
+    dtostrf(currentValue, 6, 2, buffer);
+    lcd->print(buffer);
+    lcd->print("g");
+}
+
+void LCDDisplay::showLowStockAlert(const char* supplyName, float currentStock) {
+    char buffer[16];
+    
+    clear();
+    lcd->write(CHAR_CROSS);
+    printRow(" LOW STOCK!", 0);
+    
+    lcd->setCursor(0, 1);
+    lcd->print(supplyName);
+    lcd->setCursor(10, 1);
+    dtostrf(currentStock, 5, 1, buffer);
+    lcd->print(buffer);
+    lcd->print("g");
+}
+
+void LCDDisplay::showReorderAlert(const char* supplyName, float currentStock) {
+    char buffer[16];
+    
+    clear();
+    lcd->write(CHAR_WIFI);
+    printRow(" REORDER NEEDED", 0);
+    
+    lcd->setCursor(0, 1);
+    lcd->print(supplyName);
+    lcd->setCursor(10, 1);
+    dtostrf(currentStock, 5, 1, buffer);
+    lcd->print(buffer);
+    lcd->print("g");
+}
+
+void LCDDisplay::showStockInfo(const char* supplyName, float currentStock, float threshold) {
+    char buffer[16];
+    
+    clear();
+    printRow(supplyName, 0);
+    
+    lcd->setCursor(0, 1);
+    lcd->print("Stock:");
+    dtostrf(currentStock, 5, 1, buffer);
+    lcd->print(buffer);
+    lcd->print("/");
+    dtostrf(threshold, 4, 0, buffer);
+    lcd->print(buffer);
+}
+
+void LCDDisplay::showEditValue(const char* label, float value) {
+    char buffer[16];
+    
+    clear();
+    printRow(label, 0);
+    
+    lcd->setCursor(4, 1);
+    dtostrf(value, 7, 2, buffer);
+    lcd->print(buffer);
+    lcd->print("g");
+}
+
+void LCDDisplay::showEditDate(const char* label, const DateTime_t& date) {
+    char buffer[16];
+    
+    clear();
+    printRow(label, 0);
+    
+    snprintf(buffer, sizeof(buffer), "%04d-%02d-%02d",
+             date.year, date.month, date.day);
+    printCentered(buffer, 1);
+}

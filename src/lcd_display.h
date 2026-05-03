@@ -23,10 +23,23 @@ public:
     void showWaitingForCard();
     void showAuthSuccess(const char* adminName);
     void showAuthFailed();
+    void showCardExpired();
+    void showCardDeactivated();
     
     // 菜单显示
     void showSupplyMenu(int selectedIndex);
     void showSelectedSupply(const char* supplyName);
+    
+    // 配置菜单显示
+    void showConfigMenu(int selectedIndex);
+    void showSupplyConfig(const SupplyInfo_t& supply, int configItem);
+    void showCardConfig(const AdminCard_t& card, int configItem);
+    void showThresholdConfig(const char* itemName, float currentValue);
+    
+    // 库存提醒
+    void showLowStockAlert(const char* supplyName, float currentStock);
+    void showReorderAlert(const char* supplyName, float currentStock);
+    void showStockInfo(const char* supplyName, float currentStock, float threshold);
     
     // 称重显示
     void showWeight(float weight, const char* message);
@@ -40,6 +53,10 @@ public:
     void showSyncSuccess();
     void showSyncFailed();
     void showError(const char* errorMsg);
+    
+    // 编辑模式
+    void showEditValue(const char* label, float value);
+    void showEditDate(const char* label, const DateTime_t& date);
     
     // 自定义字符
     void createCustomChars();

@@ -44,13 +44,26 @@ bool RFIDManager::compareUID(const byte* uid1, const byte* uid2, byte uidSize) {
 bool RFIDManager::authenticateCard(const byte* uid) {
     for (int i = 0; i < g_adminCardCount; i++) {
         if (compareUID(uid, g_adminCards[i].uid, 4)) {
-            Serial.print(F("Authenticated: "));
+            if (!g_adminCards[i].isActive) {
+                Serial.println(F("Authentication failed: Card deactivated"));
+                return false;
+            }
+            Serial.print(F("Card found: "));
             Serial.println(g_adminCards[i].name);
             return true;
         }
     }
     Serial.println(F("Authentication failed: Unknown card"));
     return false;
+}
+
+int RFIDManager::getCardIndexByUID(const byte* uid) {
+    for (int i = 0; i < g_adminCardCount; i++) {
+        if (compareUID(uid, g_adminCards[i].uid, 4)) {
+            return i;
+        }
+    }
+    return -1;
 }
 
 const char* RFIDManager::getAdminName(const byte* uid) {
