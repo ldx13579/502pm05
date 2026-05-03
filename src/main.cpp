@@ -7,6 +7,7 @@
 #include "sd_logger.h"
 #include "wifi_manager.h"
 #include "config_manager.h"
+#include "rtc_manager.h"
 
 RFIDManager* g_rfidManager = NULL;
 LCDDisplay* g_lcdDisplay = NULL;
@@ -15,6 +16,7 @@ ScaleManager* g_scaleManager = NULL;
 SDLogger* g_sdLogger = NULL;
 WiFiManager* g_wifiManager = NULL;
 ConfigManager* g_configManager = NULL;
+RTCManager* g_rtcManager = NULL;
 
 SystemState_t g_systemState = STATE_IDLE;
 byte g_currentAdminUID[4] = {0};
@@ -93,6 +95,9 @@ void initializeModules() {
     g_lcdDisplay->begin();
     g_lcdDisplay->printTwoLines("Initializing...", "Please wait");
     
+    g_rtcManager = new RTCManager();
+    g_rtcManager->begin();
+    
     g_rotaryEncoder = new RotaryEncoder();
     g_rotaryEncoder->begin();
     
@@ -103,7 +108,7 @@ void initializeModules() {
     g_rfidManager->begin();
     
     g_configManager = new ConfigManager();
-    g_configManager->begin();
+    g_configManager->begin(g_rtcManager);
     
     g_sdLogger = new SDLogger();
     bool sdReady = g_sdLogger->begin();
@@ -126,12 +131,22 @@ void initializeModules() {
     g_wifiManager = new WiFiManager();
     if (g_wifiManager->begin()) {
         g_wifiManager->setServerConfig(SERVER_HOST, SERVER_PORT, SERVER_PATH);
+        g_configManager->setWiFiManager(g_wifiManager);
         
         Serial.print(F("Attempting WiFi connection to: "));
         Serial.println(WIFI_SSID);
         
         if (g_wifiManager->connect(WIFI_SSID, WIFI_PASSWORD)) {
             Serial.println(F("WiFi connected successfully!"));
+            
+            if (g_rtcManager->isRTCExists() && !g_rtcManager->hasValidTime()) {
+                Serial.println(F("Attempting NTP time sync..."));
+                if (g_configManager->trySyncTimeFromNTP()) {
+                    Serial.println(F("Time synchronized!"));
+                } else {
+                    Serial.println(F("NTP sync failed, using fallback time"));
+                }
+            }
         } else {
             Serial.println(F("WiFi connection failed. Will retry later."));
         }
@@ -320,9 +335,34 @@ void handleStateAuthenticating() {
 void handleStateMenuSelect(int direction, bool buttonPressed) {
     static bool menuNeedsUpdate = true;
     static unsigned long lastLongPressCheck = 0;
+    static bool initialized = false;
     
     unsigned long currentTime = millis();
     bool configModeAvailable = g_isSuperAdmin;
+    
+    if (!initialized) {
+        if (!g_configManager->hasAnyEnabledSupply()) {
+            Serial.println(F("ERROR: No supplies enabled!"));
+            g_lcdDisplay->showError("No Items Enabled");
+            delay(2000);
+            if (g_isSuperAdmin) {
+                Serial.println(F("Super Admin: Entering config menu..."));
+                g_configMenuIndex = 0;
+                g_systemState = STATE_CONFIG_MENU;
+                g_lcdDisplay->showConfigMenu(g_configMenuIndex);
+                return;
+            }
+            resetOperation();
+            return;
+        }
+        
+        int firstEnabled = g_configManager->getFirstEnabledSupplyIndex();
+        if (firstEnabled >= 0) {
+            g_selectedSupplyIndex = firstEnabled;
+        }
+        menuNeedsUpdate = true;
+        initialized = true;
+    }
     
     if (g_rotaryEncoder->isButtonLongPressed(1000) && configModeAvailable) {
         if (currentTime - lastLongPressCheck > 2000) {
@@ -336,39 +376,34 @@ void handleStateMenuSelect(int direction, bool buttonPressed) {
     }
     
     if (direction != 0) {
-        g_selectedSupplyIndex += direction;
-        
-        if (g_selectedSupplyIndex < 0) {
-            g_selectedSupplyIndex = g_supplyCount - 1;
-        } else if (g_selectedSupplyIndex >= g_supplyCount) {
-            g_selectedSupplyIndex = 0;
+        int nextIndex = g_configManager->getNextEnabledSupplyIndex(g_selectedSupplyIndex, direction);
+        if (nextIndex >= 0) {
+            g_selectedSupplyIndex = nextIndex;
+            menuNeedsUpdate = true;
         }
-        
-        while (g_selectedSupplyIndex >= 0 && g_selectedSupplyIndex < g_supplyCount) {
-            if (g_supplies[g_selectedSupplyIndex].enabled) {
-                break;
-            }
-            g_selectedSupplyIndex += direction;
-            if (g_selectedSupplyIndex < 0) g_selectedSupplyIndex = g_supplyCount - 1;
-            if (g_selectedSupplyIndex >= g_supplyCount) g_selectedSupplyIndex = 0;
-        }
-        
-        menuNeedsUpdate = true;
     }
     
     if (menuNeedsUpdate) {
-        g_lcdDisplay->showSupplyMenu(g_selectedSupplyIndex);
+        if (g_configManager->hasAnyEnabledSupply()) {
+            g_lcdDisplay->showSupplyMenu(g_selectedSupplyIndex);
+            Serial.print(F("Selected supply: "));
+            Serial.println(g_supplies[g_selectedSupplyIndex].name);
+        }
         menuNeedsUpdate = false;
-        
-        Serial.print(F("Selected supply: "));
-        Serial.println(g_supplies[g_selectedSupplyIndex].name);
     }
     
     if (buttonPressed) {
+        if (!g_configManager->hasAnyEnabledSupply()) {
+            g_lcdDisplay->showError("No Items Enabled");
+            delay(1000);
+            return;
+        }
+        
         Serial.println(F("Supply selected, proceeding to weigh..."));
         g_lcdDisplay->showSelectedSupply(g_supplies[g_selectedSupplyIndex].name);
         delay(1000);
         
+        initialized = false;
         g_systemState = STATE_WEIGH_BEFORE;
         g_stateEnterTime = millis();
         g_lcdDisplay->showWeightBefore(0.0f);

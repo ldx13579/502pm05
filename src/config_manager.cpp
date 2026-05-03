@@ -1,15 +1,21 @@
 #include "config_manager.h"
+#include "rtc_manager.h"
+#include "wifi_manager.h"
 
 ConfigManager::ConfigManager() {
     epochBase = 0;
     systemBaseTime = {2026, 5, 2, 0, 0, 0};
+    rtcManager = NULL;
+    wifiManager = NULL;
 }
 
 ConfigManager::~ConfigManager() {
 }
 
-bool ConfigManager::begin() {
+bool ConfigManager::begin(RTCManager* rtcMgr) {
     Serial.println(F("ConfigManager initializing..."));
+    
+    rtcManager = rtcMgr;
     
     loadDefaultSupplies();
     loadDefaultCards();
@@ -24,6 +30,22 @@ bool ConfigManager::begin() {
     
     Serial.println(F("ConfigManager initialized"));
     return true;
+}
+
+void ConfigManager::setRTCManager(RTCManager* rtcMgr) {
+    rtcManager = rtcMgr;
+}
+
+void ConfigManager::setWiFiManager(WiFiManager* wifiMgr) {
+    wifiManager = wifiMgr;
+}
+
+bool ConfigManager::trySyncTimeFromNTP() {
+    if (wifiManager == NULL || rtcManager == NULL) {
+        return false;
+    }
+    
+    return rtcManager->syncTimeFromNTP(*wifiManager);
 }
 
 void ConfigManager::loadDefaultSupplies() {
@@ -512,6 +534,12 @@ float ConfigManager::getCurrentStock(byte supplyType) {
 }
 
 void ConfigManager::getCurrentDateTime(DateTime_t& dt) {
+    if (rtcManager != NULL && rtcManager->hasValidTime()) {
+        if (rtcManager->readTime(dt)) {
+            return;
+        }
+    }
+    
     unsigned long elapsedMs = millis() - epochBase;
     unsigned long seconds = elapsedMs / 1000;
     
@@ -602,4 +630,59 @@ bool ConfigManager::isCardExpired(const AdminCard_t& card) {
 
 bool ConfigManager::isCardActivated(const AdminCard_t& card) {
     return card.isActive;
+}
+
+int ConfigManager::getEnabledSupplyCount() {
+    int count = 0;
+    for (int i = 0; i < g_supplyCount; i++) {
+        if (g_supplies[i].enabled) {
+            count++;
+        }
+    }
+    return count;
+}
+
+bool ConfigManager::hasAnyEnabledSupply() {
+    for (int i = 0; i < g_supplyCount; i++) {
+        if (g_supplies[i].enabled) {
+            return true;
+        }
+    }
+    return false;
+}
+
+int ConfigManager::getFirstEnabledSupplyIndex() {
+    for (int i = 0; i < g_supplyCount; i++) {
+        if (g_supplies[i].enabled) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int ConfigManager::getNextEnabledSupplyIndex(int currentIndex, int direction) {
+    if (!hasAnyEnabledSupply()) {
+        return -1;
+    }
+    
+    int nextIndex = currentIndex;
+    int iterations = 0;
+    
+    while (iterations < g_supplyCount) {
+        nextIndex += direction;
+        
+        if (nextIndex < 0) {
+            nextIndex = g_supplyCount - 1;
+        } else if (nextIndex >= g_supplyCount) {
+            nextIndex = 0;
+        }
+        
+        if (g_supplies[nextIndex].enabled) {
+            return nextIndex;
+        }
+        
+        iterations++;
+    }
+    
+    return getFirstEnabledSupplyIndex();
 }
